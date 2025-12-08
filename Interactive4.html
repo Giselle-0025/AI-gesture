@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 隔空书写系统 V4.0 - 银白机甲版</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        
+        /* 视频隐藏，Canvas 镜像翻转 */
+        video { display: none; }
+        canvas { display: block; width: 100vw; height: 100vh; transform: scaleX(-1); }
+
+        /* --- UI 层 (非镜像，正向显示) --- */
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; 
+            width: 100vw; height: 100vh;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        /* 顶部菜单栏 */
+        #topbar {
+            position: absolute;
+            top: 20px; /* 距离顶部 */
+            left: 50%;
+            transform: translateX(-50%) translateY(-150%); /* 默认向上隐藏 */
+            
+            background: rgba(30, 30, 40, 0.7);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 10px 30px;
+            border-radius: 40px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+
+            display: flex;
+            flex-direction: row; /* 横向排列 */
+            gap: 30px;
+            align-items: center;
+            
+            transition: transform 0.5s cubic-bezier(0.19, 1, 0.22, 1), opacity 0.5s;
+            opacity: 0;
+            pointer-events: auto;
+        }
+
+        /* 菜单激活状态 */
+        #topbar.visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+
+        /* 分割线 */
+        .divider { width: 1px; height: 30px; background: rgba(255,255,255,0.2); }
+
+        /* 按钮基础样式 */
+        .btn {
+            width: 44px; height: 44px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            display: flex; justify-content: center; align-items: center;
+            transition: all 0.3s;
+            position: relative;
+        }
+        
+        .btn svg { width: 22px; height: 22px; fill: #aaa; transition: fill 0.3s; }
+        
+        /* 选中状态 */
+        .btn.active {
+            background: rgba(255,255,255,0.2);
+            border-color: #fff;
+            box-shadow: 0 0 15px rgba(255,255,255,0.5);
+            transform: scale(1.15);
+        }
+        .btn.active svg { fill: #fff; }
+
+        /* 颜色选择组 */
+        .color-group { display: flex; gap: 15px; }
+        .color-dot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; transition: 0.3s; }
+        .color-dot.active { transform: scale(1.3); border-color: #fff; box-shadow: 0 0 12px currentColor; }
+
+        /* 粗细选择 */
+        .size-group { display: flex; gap: 15px; align-items: center; }
+        .size-dot { background: #aaa; border-radius: 50%; transition: 0.3s; }
+        .btn.active .size-dot { background: #fff; box-shadow: 0 0 8px #fff; }
+
+        /* 状态提示 HUD */
+        #status-hud {
+            position: absolute; bottom: 30px; right: 30px; /* 改到右下角，不遮挡顶部 */
+            display: flex; gap: 15px;
+        }
+        .hud-icon {
+            font-size: 24px; opacity: 0.3; transition: 0.3s;
+            background: rgba(0,0,0,0.6); padding: 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);
+        }
+        .hud-icon.active { opacity: 1; border-color: #00ffcc; text-shadow: 0 0 10px #00ffcc; transform: translateY(-5px); }
+
+        /* 清屏提示文字 (DOM 元素，防止 Canvas 镜像反转) */
+        #clear-msg {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 40px; color: white; font-weight: bold; letter-spacing: 5px;
+            text-shadow: 0 0 20px rgba(255,255,255,0.8);
+            opacity: 0; pointer-events: none; transition: opacity 0.3s;
+        }
+
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #ccc; font-size: 16px; letter-spacing: 2px; text-align: center;
+        }
+    </style>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loading">SYSTEM INITIALIZING...<br>载入银白机甲模块</div>
+    <div id="clear-msg">✨ ENERGY CLEARED</div>
+
+    <video id="input_video"></video>
+    <canvas id="output_canvas"></canvas>
+
+    <div id="ui-layer">
+        <div id="topbar">
+            <div class="color-group">
+                <div class="color-dot active" style="background:#00E5FF; box-shadow:0 0 10px #00E5FF;" data-type="color" data-val="#00E5FF"></div>
+                <div class="color-dot" style="background:#FF2E63; box-shadow:0 0 10px #FF2E63;" data-type="color" data-val="#FF2E63"></div>
+                <div class="color-dot" style="background:#F9F871; box-shadow:0 0 10px #F9F871;" data-type="color" data-val="#F9F871"></div>
+                <div class="color-dot" style="background:#FFFFFF; box-shadow:0 0 10px #FFFFFF;" data-type="color" data-val="#FFFFFF"></div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="btn active" data-type="tool" data-val="pen">
+                <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+            </div>
+            <div class="btn" data-type="tool" data-val="eraser">
+                <svg viewBox="0 0 24 24"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0z"/></svg>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="size-group">
+                <div class="btn" data-type="size" data-val="5"><div class="size-dot" style="width:4px; height:4px;"></div></div>
+                <div class="btn active" data-type="size" data-val="12"><div class="size-dot" style="width:10px; height:10px;"></div></div>
+                <div class="btn" data-type="size" data-val="25"><div class="size-dot" style="width:18px; height:18px;"></div></div>
+            </div>
+        </div>
+
+        <div id="status-hud">
+            <div class="hud-icon" id="hud-menu">🛠️ Menu</div>
+            <div class="hud-icon active" id="hud-mode">🖊️ Write</div>
+        </div>
+    </div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const topbar = document.getElementById('topbar');
+    const clearMsg = document.getElementById('clear-msg');
+    const loadingDiv = document.getElementById('loading');
+    
+    // HUD
+    const hudMenu = document.getElementById('hud-menu');
+    const hudMode = document.getElementById('hud-mode');
+
+    // State
+    let state = {
+        menuActive: false, 
+        tool: 'pen',
+        color: '#00E5FF',
+        lineWidth: 12,
+        strokes: [],      
+        currentStroke: null,
+        particles: [],    
+        buttons: [],      
+        
+        hoverTarget: null,
+        hoverStartTime: 0,
+        hoverThreshold: 600, 
+        
+        lastCleanTime: 0
+    };
+
+    function initButtons() {
+        state.buttons = [];
+        const btnElements = [
+            ...document.querySelectorAll('.color-dot'),
+            ...document.querySelectorAll('.btn')
+        ];
+
+        btnElements.forEach(el => {
+            const rect = el.getBoundingClientRect();
+            state.buttons.push({
+                el: el,
+                x: rect.left,
+                y: rect.top,
+                w: rect.width,
+                h: rect.height,
+                type: el.dataset.type,
+                val: el.dataset.val
+            });
+        });
+    }
+
+    function resize() {
+        canvasElement.width = window.innerWidth;
+        canvasElement.height = window.innerHeight;
+        setTimeout(initButtons, 500);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // --- 几何与交互逻辑 ---
+
+    function dist(p1, p2) {
+        return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+    }
+
+    function analyzeHand(landmarks) {
+        const wrist = landmarks[0];
+        const thumbTip = landmarks[4];
+        const indexTip = landmarks[8];
+        const middleTip = landmarks[12];
+        const ringTip = landmarks[16];
+        const pinkyTip = landmarks[20];
+
+        // 捏合 (写字)
+        const isPinch = dist(thumbTip, indexTip) < 0.05;
+
+        // 握拳 (清屏)
+        const isFist = (
+            dist(indexTip, wrist) < 0.18 &&
+            dist(middleTip, wrist) < 0.18 &&
+            dist(ringTip, wrist) < 0.18 &&
+            dist(pinkyTip, wrist) < 0.18
+        );
+
+        // 张开 (菜单)
+        const isOpen = (
+            dist(indexTip, wrist) > 0.3 &&
+            dist(middleTip, wrist) > 0.3 &&
+            dist(ringTip, wrist) > 0.3 &&
+            dist(pinkyTip, wrist) > 0.3
+        );
+
+        return { isPinch, isFist, isOpen, indexTip };
+    }
+
+    // --- MediaPipe Callback ---
+    function onResults(results) {
+        if(loadingDiv.style.display !== 'none') loadingDiv.style.display = 'none';
+
+        // 1. 清空 Canvas & 绘制视频底图
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        // 2. 绘制笔画
+        drawStrokes();
+        
+        // 3. 绘制粒子
+        updateParticles();
+
+        if (results.multiHandLandmarks && results.multiHandedness) {
+            
+            let leftHand = null;
+            let rightHand = null;
+
+            // MediaPipe Mirror Logic:
+            // 摄像头画面是镜像的 (Canvas scaleX(-1))
+            // MediaPipe 输出的 Label: "Left" 是指这个手属于人的左手。
+            // 在镜像画面中，人的左手会出现在屏幕的 左侧 (如果我举左手，镜子里的我也举左手)。
+            // 坐标 x: 0 (画面左边) -> 1 (画面右边)
+            // 但是因为 Canvas 被 scaleX(-1) 了，所以 Canvas 坐标系的 0 在右边。
+            
+            for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                const label = results.multiHandedness[i].label;
+                const landmarks = results.multiHandLandmarks[i];
+                if (label === 'Left') leftHand = landmarks;
+                if (label === 'Right') rightHand = landmarks;
+            }
+
+            // === 绘制银白骨架 (Silver Skeleton) ===
+            // 我们分别为两只手绘制，增强识别感
+            if (leftHand) drawSilverSkeleton(leftHand);
+            if (rightHand) drawSilverSkeleton(rightHand);
+
+            // === 逻辑控制 ===
+
+            // A. 左手控制菜单 (Context)
+            if (leftHand) {
+                const gesture = analyzeHand(leftHand);
+                if (gesture.isOpen) {
+                    if (!state.menuActive) {
+                        state.menuActive = true;
+                        topbar.classList.add('visible');
+                        hudMenu.classList.add('active');
+                        setTimeout(initButtons, 400); // 动效后刷新坐标
+                    }
+                }
+            } else {
+                // 左手消失，隐藏菜单
+                if (state.menuActive) {
+                    state.menuActive = false;
+                    topbar.classList.remove('visible');
+                    hudMenu.classList.remove('active');
+                    // 重置悬停状态
+                    state.hoverTarget = null;
+                    state.hoverStartTime = 0;
+                }
+            }
+
+            // B. 右手执行操作 (Action)
+            if (rightHand) {
+                const gesture = analyzeHand(rightHand);
+                const tip = gesture.indexTip;
+
+                // 菜单模式
+                if (state.menuActive) {
+                    hudMode.innerText = "🖱️ Mouse";
+                    // 握拳清屏 (组合技)
+                    if (gesture.isFist) {
+                        doClearScreenEffect();
+                    } 
+                    // 移动光标选择
+                    else {
+                        checkMenuHover(tip);
+                    }
+                } 
+                // 书写模式
+                else {
+                    hudMode.innerText = state.tool === 'pen' ? "🖊️ Write" : "🧹 Eraser";
+
+                    if (gesture.isPinch) {
+                        // 记录笔迹
+                        // 注意：Tip.x 是 0-1。
+                        // 在 mirrored canvas 上画图，直接使用 tip.x * width 即可，
+                        // 因为 canvas 坐标系也反转了，所以视觉上是跟手的。
+                        const x = tip.x * canvasElement.width;
+                        const y = tip.y * canvasElement.height;
+                        
+                        if (!state.currentStroke) {
+                            state.currentStroke = {
+                                tool: state.tool,
+                                color: state.color,
+                                width: state.lineWidth,
+                                points: []
+                            };
+                            state.strokes.push(state.currentStroke);
+                        }
+                        state.currentStroke.points.push({x, y});
+                    } else {
+                        state.currentStroke = null;
+                    }
+                }
+            }
+        }
+        canvasCtx.restore();
+    }
+
+    // --- 银白骨架绘制函数 ---
+    function drawSilverSkeleton(landmarks) {
+        // 骨骼线 (银色)
+        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {
+            color: '#C0C0C0', 
+            lineWidth: 4
+        });
+        // 关节 (白色)
+        drawLandmarks(canvasCtx, landmarks, {
+            color: '#FFFFFF', 
+            lineWidth: 2, 
+            radius: 4
+        });
+    }
+
+    // --- 菜单交互逻辑 (核心修正点) ---
+    function checkMenuHover(tip) {
+        // *** 坐标转换修正 ***
+        // tip.x 在 Canvas 里的逻辑是 0(左) -> 1(右) [相对于摄像头源数据]
+        // 但 Canvas 被 scaleX(-1) 翻转了。
+        // DOM 元素 (topbar) 是没有翻转的，也就是 screenX = 0 是屏幕左边。
+        // 当我们看着镜像屏幕，手移动到屏幕左边时，tip.x 其实是接近 1 (因为摄像头看来是在画面的右侧)。
+        // 所以检测 DOM 碰撞时，X 坐标必须计算为: (1 - tip.x) * screenWidth
+        
+        const screenX = (1 - tip.x) * window.innerWidth;
+        const screenY = tip.y * window.innerHeight;
+
+        // 绘制光标 (画在 Canvas 上，需要用 tip.x)
+        const cursorX = tip.x * canvasElement.width;
+        const cursorY = tip.y * canvasElement.height;
+        
+        // 绘制交互光标
+        canvasCtx.beginPath();
+        canvasCtx.arc(cursorX, cursorY, 8, 0, Math.PI * 2);
+        canvasCtx.fillStyle = "rgba(255, 255, 255, 0.8)";
+        canvasCtx.fill();
+        canvasCtx.strokeStyle = "black";
+        canvasCtx.stroke();
+
+        let hit = null;
+        for (let btn of state.buttons) {
+            // 简单的矩形碰撞
+            if (screenX >= btn.x && screenX <= btn.x + btn.w &&
+                screenY >= btn.y && screenY <= btn.y + btn.h) {
+                hit = btn;
+                break;
+            }
+        }
+
+        if (hit) {
+            if (state.hoverTarget !== hit) {
+                state.hoverTarget = hit;
+                state.hoverStartTime = Date.now();
+            } else {
+                // 绘制进度环
+                const elapsed = Date.now() - state.hoverStartTime;
+                const progress = Math.min(elapsed / state.hoverThreshold, 1.0);
+                
+                canvasCtx.beginPath();
+                canvasCtx.arc(cursorX, cursorY, 22, -Math.PI/2, -Math.PI/2 + (Math.PI * 2 * progress));
+                canvasCtx.strokeStyle = "#00FFCC";
+                canvasCtx.lineWidth = 4;
+                canvasCtx.stroke();
+
+                if (progress >= 1.0) {
+                    triggerBtn(hit);
+                    state.hoverTarget = null; 
+                    state.hoverStartTime = Date.now() + 1000;
+                }
+            }
+        } else {
+            state.hoverTarget = null;
+        }
+    }
+
+    function triggerBtn(btn) {
+        const type = btn.type;
+        const val = btn.val;
+        
+        btn.el.classList.add('active'); // 增加点击动效
+        setTimeout(()=>btn.el.classList.remove('active'), 200);
+
+        if (type === 'color') {
+            state.color = val;
+            document.querySelectorAll('.color-dot').forEach(el => el.classList.remove('active'));
+            btn.el.classList.add('active');
+        } else if (type === 'tool') {
+            state.tool = val;
+            document.querySelectorAll('[data-type="tool"]').forEach(el => el.classList.remove('active'));
+            btn.el.classList.add('active');
+        } else if (type === 'size') {
+            state.lineWidth = parseInt(val);
+            document.querySelectorAll('[data-type="size"]').forEach(el => el.classList.remove('active'));
+            btn.el.classList.add('active');
+            state.tool = 'pen'; 
+            document.querySelectorAll('[data-type="tool"]')[0].classList.add('active');
+            document.querySelectorAll('[data-type="tool"]')[1].classList.remove('active');
+        }
+    }
+
+    function drawStrokes() {
+        state.strokes.forEach(stroke => {
+            if (stroke.points.length < 2) return;
+            canvasCtx.beginPath();
+            canvasCtx.lineWidth = stroke.width;
+            canvasCtx.lineCap = 'round';
+            canvasCtx.lineJoin = 'round';
+            canvasCtx.strokeStyle = stroke.color;
+            
+            if (stroke.tool === 'eraser') {
+                canvasCtx.globalCompositeOperation = 'destination-out';
+                canvasCtx.lineWidth = stroke.width * 2;
+            } else {
+                canvasCtx.globalCompositeOperation = 'source-over';
+                canvasCtx.shadowBlur = 10;
+                canvasCtx.shadowColor = stroke.color;
+            }
+
+            canvasCtx.moveTo(stroke.points[0].x, stroke.points[0].y);
+            for (let i = 1; i < stroke.points.length; i++) {
+                canvasCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
+            }
+            canvasCtx.stroke();
+            canvasCtx.shadowBlur = 0;
+        });
+        canvasCtx.globalCompositeOperation = 'source-over';
+    }
+
+    function doClearScreenEffect() {
+        if (Date.now() - state.lastCleanTime < 1500) return;
+        if (state.strokes.length === 0) return;
+
+        // 文字提示
+        clearMsg.style.opacity = 1;
+        setTimeout(() => clearMsg.style.opacity = 0, 1000);
+
+        // 生成粒子
+        state.strokes.forEach(stroke => {
+            if (stroke.tool === 'eraser') return;
+            for (let i = 0; i < stroke.points.length; i += 4) {
+                const p = stroke.points[i];
+                state.particles.push({
+                    x: p.x, y: p.y,
+                    color: stroke.color,
+                    vx: (Math.random() - 0.5) * 5,
+                    vy: -(Math.random() * 4 + 2), // 快速向上
+                    life: 1.0,
+                    size: stroke.width / 1.5
+                });
+            }
+        });
+
+        state.strokes = [];
+        state.lastCleanTime = Date.now();
+    }
+
+    function updateParticles() {
+        if (state.particles.length === 0) return;
+        canvasCtx.globalCompositeOperation = 'lighter'; 
+        
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+            let p = state.particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.life -= 0.025; 
+            
+            if (p.life > 0) {
+                canvasCtx.beginPath();
+                canvasCtx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
+                canvasCtx.fillStyle = p.color;
+                canvasCtx.shadowBlur = 15 * p.life;
+                canvasCtx.shadowColor = p.color;
+                canvasCtx.fill();
+            } else {
+                state.particles.splice(i, 1);
+            }
+        }
+        canvasCtx.shadowBlur = 0;
+        canvasCtx.globalCompositeOperation = 'source-over';
+    }
+
+    // --- Init ---
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+        onFrame: async () => await hands.send({image: videoElement}),
+        width: 1280, height: 720
+    });
+    camera.start();
+
+</script>
+</body>
+</html>
